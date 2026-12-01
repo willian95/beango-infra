@@ -104,7 +104,12 @@ services:
     image: ${DOCKERHUB_NAMESPACE:-willian95}/beango-landing:${LANDING_TAG:-latest}
     restart: unless-stopped
 
+  # En producción (Contabo) NO se usa: el Caddy del ERP de hoteles
+  # (/opt/tehospeda) es el dueño de 80/443 y sirve también playbeango.com.
+  # Por eso va en un profile: solo arranca con `--profile proxy` (p.ej. en
+  # un servidor dedicado a Beango).
   proxy:
+    profiles: ["proxy"]
     image: caddy:2-alpine
     restart: unless-stopped
     ports:

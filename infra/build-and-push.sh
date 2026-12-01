@@ -87,4 +87,4 @@ for service in "${services[@]}"; do
 done
 
 echo
-echo "Listo. Para aplicar los cambios en el EC2: ./infra/deploy.sh"
+echo "Listo. Para desplegarlas en producción: ./infra/deploy.sh [apps]"

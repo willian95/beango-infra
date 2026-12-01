@@ -30,22 +30,24 @@ Compila con los mismos `infra/*.Dockerfile` que usaba GitHub Actions
 (mismo build context compartido `infra/`) y sube `willian95/beango-<app>:latest`
 y `:<sha-corto-del-commit>` a Docker Hub.
 
-## 2. Desplegar en el EC2
+## 2. Desplegar en producción (Contabo)
 
 ```bash
-DEPLOY_HOST=44.203.210.231 DEPLOY_SSH_KEY_PATH=./beangofront.pem ./infra/deploy.sh
+./infra/deploy.sh                # backend + front + admin + landing
+./infra/deploy.sh backend front  # solo esas
 ```
 
-Se conecta por SSH y corre lo mismo que hacía `deploy.yml`:
-`git pull --ff-only` (por si cambió `docker-compose.prod.yml`), luego
-`docker compose -f docker-compose.prod.yml pull && up -d` y
-`docker image prune -f`.
+Sube `docker-compose.prod.yml` a `/opt/beango` en `root@77.216.129.174`,
+fija en su `.env` la etiqueta `:<sha-corto>` de cada submódulo, hace
+`pull` + `up -d --no-deps` de esas apps, reinicia `queue` y avisa de
+migraciones pendientes (`DEPLOY_MIGRATE=1` las aplica). Detalle completo
+en [DEPLOY-PASOS.md](DEPLOY-PASOS.md).
 
 ## Notas
 
 - No hace falta `INFRA_DISPATCH_TOKEN` ni los secrets de GitHub Actions
   para este flujo — todo corre con tus credenciales locales (Docker Hub y
-  la llave `.pem`, que ya están sin trackear en git).
+  tu acceso SSH al servidor).
 - Si más adelante quieres retomar el pipeline automático, la lógica sigue
   intacta en [CI.md](CI.md) y en los `.github/workflows/*.yml` de cada
   repo — solo faltaría configurar los secrets pendientes.

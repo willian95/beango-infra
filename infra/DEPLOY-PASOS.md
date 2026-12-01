@@ -1,30 +1,26 @@
 # Pasos para hacer deploy (flujo local actual)
 
-Flujo vigente: **se construye en local, se sube a Docker Hub y el EC2 solo hace `pull`**.
+Flujo vigente: **se construye en local, se sube a Docker Hub y el servidor solo hace `pull`**.
 No se usa GitHub Actions (`infra/CI.md` es histórico). Checklist corto: `infra/SUBIR-CAMBIOS.md`.
 
-- Servidor (desde nov-2026): EC2 **`landings-combinado`** (`i-0d841dc1753fc0f5b`, t3.small, 2 GB RAM, us-east-1, cuenta AWS `willdev95`), IP **`54.235.19.185`**, usuario `ubuntu`. Beango se fusionó ahí con otros proyectos (EncontreTrabajo: `encontretrabajo_web/app/db`). El DNS de `playbeango.com` ya apunta a esa IP.
-- Llave SSH: **`/home/william/Documentos/Encontretrabajo/encontretrabajolanding.pem`** (par de claves `encontretrabajolanding`). `beangofront.pem` es del servidor antiguo (`44.203.210.231`, `i-011ec759e20de7179`, otra cuenta) y **ya no sirve**.
-- Repo en el servidor: `~/beango-infra`. Su `infra/proxy/Caddyfile` tiene un bloque extra local para `encontretrabajo.cl` que NO está en el repo: no lo sobrescribas ni hagas `git checkout` sobre él.
+- Servidor (desde el 30-nov-2026): VPS de **Contabo** `vmi3792057`, IP **`77.216.129.174`**, usuario `root` (`ssh root@77.216.129.174`; la entrada `contabo-erp` de `~/.ssh/config` no sirve). 96 GB de disco. El DNS de `playbeango.com` (Namecheap) apunta a esa IP.
+- **Máquina compartida con el ERP de hoteles «tehospeda»** (`/opt/tehospeda`, proyecto compose `erp-hoteles`). Avisa antes de reiniciar el servidor o Docker.
+- Beango vive en **`/opt/beango`**: solo `.env` y `docker-compose.prod.yml`, **sin repo git**. `deploy.sh` sube el compose del repo y fija en el `.env` las etiquetas de las imágenes (`BACKEND_TAG`, `FRONT_TAG`, `ADMIN_TAG`, `LANDING_TAG`).
+- **Proxy:** Beango NO usa su propio Caddy en este servidor. El Caddy del ERP (`erp-hoteles-caddy-1`) es el dueño de 80/443 y sirve también `playbeango.com`, con bloques añadidos al final de `/opt/tehospeda/docker/Caddyfile` (apuntan a `beango-front-1`, `beango-admin-1`, etc.; con los nombres de servicio chocarían con `landing`/`web` del ERP). Ese Caddy está unido a la red `beango_default` desde `/opt/tehospeda/docker-compose.prod.yml`. El servicio `proxy` de nuestro compose está en el profile `proxy` y no arranca con `up -d`: **no lo levantes aquí**. `infra/proxy/Caddyfile` del repo no se usa en Contabo.
 - Imágenes: `willian95/beango-<app>:latest` y `:<sha-corto>`.
-- Dominios: `playbeango.com` → `www` (landing), `app` (front), `admin`, `api` (backend). Proxy Caddy con Let's Encrypt.
+- Dominios: `playbeango.com` → `www` (landing), `app` (front), `admin`, `api` (backend). Let's Encrypt lo gestiona el Caddy del ERP.
 - Ejecutar todo desde la raíz del repo `beango-infra`.
+
+Historial: EC2 `44.203.210.231` (`beangofront.pem`) → EC2 `landings-combinado` `54.235.19.185` (`encontretrabajolanding.pem`) → Contabo.
 
 ## 0. Antes de empezar
 
 ```bash
-export DEPLOY_HOST=54.235.19.185
-export DEPLOY_SSH_KEY_PATH=/home/william/Documentos/Encontretrabajo/encontretrabajolanding.pem
 docker login            # cuenta willian95 (una sola vez)
+ssh -o ConnectTimeout=10 root@77.216.129.174 'echo ok'
 ```
 
-Si SSH responde "Too many authentication failures", añade `-o IdentitiesOnly=yes` (o `SSH_AUTH_SOCK=`) para que no ofrezca las demás llaves del agente.
-
-Comprueba que el servidor responde por SSH (si no, ve a "Si el SSH no responde"):
-
-```bash
-ssh -i "$DEPLOY_SSH_KEY_PATH" -o IdentitiesOnly=yes -o ConnectTimeout=10 ubuntu@$DEPLOY_HOST 'echo ok'
-```
+`deploy.sh` usa por defecto `root@77.216.129.174` y `/opt/beango`; se puede cambiar con `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_DIR` y `DEPLOY_SSH_KEY_PATH`.
 
 ## 1. Traer los cambios (pull) de todos los repos
 
@@ -38,7 +34,7 @@ Anota los commits cortos de cada submódulo: se usan en el mensaje del commit fi
 
 ## 2. Revisar antes de subir
 
-- **Variables de entorno nuevas**: busca `env(` / `config(` nuevos en el backend y, si hay, añádelas al `.env` del EC2 y a `docker-compose.prod.yml` (bloque `&backend_environment`).
+- **Variables de entorno nuevas**: busca `env(` / `config(` nuevos en el backend y, si hay, añádelas al `.env` del servidor y a `docker-compose.prod.yml` (bloque `&backend_environment`).
 - **Migraciones nuevas**: `ls beango-backend/database/migrations | tail`. Léelas: comprueba que son seguras con datos de producción.
 - **Tests del backend** (BD desechable, no usar los puertos 3307/8000/8080/8081, son de otro proyecto):
 
@@ -70,8 +66,8 @@ VITE_API_URL=https://api.playbeango.com/api/v1 ./infra/build-and-push.sh backend
 Tras el `up -d` (paso 4), comprueba en el servidor que la imagen nueva está en marcha:
 
 ```bash
-ssh -i "$DEPLOY_SSH_KEY_PATH" -o IdentitiesOnly=yes ubuntu@$DEPLOY_HOST '
-  cd ~/beango-infra &&
+ssh root@77.216.129.174 '
+  cd /opt/beango &&
   docker compose -f docker-compose.prod.yml exec -T backend php -r '"'"'echo ini_get("upload_max_filesize"), " ", ini_get("post_max_size"), PHP_EOL;'"'"'
 '
 # esperado: 6M 20M   (si sale 2M 8M, el contenedor sigue con la imagen vieja)
@@ -83,21 +79,26 @@ Solo las apps que cambiaron. La landing: `./infra/build-and-push.sh landing`.
 
 ## 4. Desplegar en el servidor
 
-Usa la **IP**, no el dominio (el dominio no está en `known_hosts`).
-
 ```bash
-SSH_AUTH_SOCK= ./infra/deploy.sh      # usa DEPLOY_HOST y DEPLOY_SSH_KEY_PATH del paso 0
+./infra/deploy.sh                     # backend, front, admin y landing
+./infra/deploy.sh backend front admin # solo las que reconstruiste
 ```
 
-El script hace: `git pull --ff-only` → `docker compose -f docker-compose.prod.yml pull` → `up -d` → `restart queue` → `docker image prune -f`.
+Despliega la imagen `:<sha-corto>` del commit **actual de cada submódulo**: tiene que ser la que acabas de subir en el paso 3 (si no existe en Docker Hub, el `pull` falla y no se toca nada).
+
+El script hace: sube `docker-compose.prod.yml` (guarda el anterior como `.prev`) → fija las etiquetas en el `.env` → `pull` → `up -d --no-deps` solo de esas apps (backend arrastra `queue` y `scheduler`) → `restart queue` → avisa de migraciones pendientes → `docker image prune -f` → comprueba que www, app, admin y la API responden 200.
+
+**No hagas nunca `up -d` a mano sin nombrar los servicios** si has vuelto a sacar `proxy` del profile: pelearía por 80/443 con el Caddy del ERP y tumbaría las dos webs.
 
 ## 5. Migraciones y reinicio de `queue`
+
+Lo más simple: `DEPLOY_MIGRATE=1 ./infra/deploy.sh backend` aplica las pendientes y vuelve a reiniciar `queue`. A mano:
 
 Siempre ejecutar artisan como `www-data` (si no, quedan archivos de `storage` propiedad de root y aparecen errores de permisos):
 
 ```bash
-ssh -i "$DEPLOY_SSH_KEY_PATH" -o IdentitiesOnly=yes ubuntu@$DEPLOY_HOST '
-  cd ~/beango-infra &&
+ssh root@77.216.129.174 '
+  cd /opt/beango &&
   docker compose -f docker-compose.prod.yml exec -T -u www-data -e HOME=/tmp backend php artisan migrate --force &&
   docker compose -f docker-compose.prod.yml restart queue
 '
@@ -108,16 +109,16 @@ ssh -i "$DEPLOY_SSH_KEY_PATH" -o IdentitiesOnly=yes ubuntu@$DEPLOY_HOST '
 ## 6. Verificar
 
 ```bash
-ssh -i "$DEPLOY_SSH_KEY_PATH" -o IdentitiesOnly=yes ubuntu@$DEPLOY_HOST '
-  cd ~/beango-infra &&
+ssh root@77.216.129.174 '
+  cd /opt/beango &&
   docker compose -f docker-compose.prod.yml ps &&
   docker compose -f docker-compose.prod.yml logs --tail=30 backend queue &&
   df -h / && free -m
 '
-for u in https://www.playbeango.com https://app.playbeango.com https://admin.playbeango.com https://api.playbeango.com/api/v1/room https://encontretrabajo.cl; do
+for u in https://www.playbeango.com https://app.playbeango.com https://admin.playbeango.com https://api.playbeango.com/api/v1/room https://app.tehospeda.com; do
   printf '%s -> ' $u; curl -s -o /dev/null -m 15 -w '%{http_code}\n' $u
 done
-# esperado: 200, 200, 200, 401 (la API sin token), 200
+# esperado: 200, 200, 200, 401 (la API sin token), 200 (el ERP sigue vivo)
 ```
 
 Todos los contenedores deben estar `Up`; el disco por debajo de ~80 %.
@@ -130,7 +131,7 @@ git commit -m "Desplegar: backend <sha>, front <sha>, admin <sha>, landing <sha>
 git push
 ```
 
-El hook pre-commit lanza una revisión de código que puede tardar minutos (y revisar código ajeno al cambio). No usar `--no-verify` / `SKIP_REVIEW=1` sin permiso. El deploy **no** depende de este commit: el EC2 tira `:latest` de Docker Hub.
+El hook pre-commit lanza una revisión de código que puede tardar minutos (y revisar código ajeno al cambio). No usar `--no-verify` / `SKIP_REVIEW=1` sin permiso. El deploy no depende de este commit (la imagen ya está en Docker Hub), pero conviene hacerlo: `deploy.sh` toma las etiquetas de los submódulos de tu copia local.
 
 ## Despliegue del KYC
 
@@ -149,8 +150,8 @@ VITE_API_URL=https://api.playbeango.com/api/v1 ./infra/build-and-push.sh backend
 `migrate --force` (paso 5) crea la tabla `identity_verifications` y la columna `users.kyc_verified_at`, y además aplica la migración pendiente de «suspender cuentas» (`2026_11_20_000001_add_suspension_to_users_table`, ver el apartado h). Como siempre, como `www-data` y con `-e HOME=/tmp`:
 
 ```bash
-ssh -i "$DEPLOY_SSH_KEY_PATH" -o IdentitiesOnly=yes ubuntu@$DEPLOY_HOST '
-  cd ~/beango-infra &&
+ssh root@77.216.129.174 '
+  cd /opt/beango &&
   docker compose -f docker-compose.prod.yml exec -T -u www-data -e HOME=/tmp backend php artisan migrate --force
 '
 ```
@@ -160,8 +161,8 @@ ssh -i "$DEPLOY_SSH_KEY_PATH" -o IdentitiesOnly=yes ubuntu@$DEPLOY_HOST '
 Sin esto, ningún admin ve ni abre la cola de verificaciones (las rutas exigen `review kyc`). El seeder se puede repetir sin problema (crea lo que falta y vuelve a dar permisos) y añade `review kyc` al rol `admin`:
 
 ```bash
-ssh -i "$DEPLOY_SSH_KEY_PATH" -o IdentitiesOnly=yes ubuntu@$DEPLOY_HOST '
-  cd ~/beango-infra &&
+ssh root@77.216.129.174 '
+  cd /opt/beango &&
   docker compose -f docker-compose.prod.yml exec -T -u www-data -e HOME=/tmp backend php artisan db:seed --class=RolesPermissionSeeder --force &&
   docker compose -f docker-compose.prod.yml exec -T -u www-data -e HOME=/tmp backend php artisan permission:show api compact | grep -E "admin|review kyc"
 '
@@ -173,8 +174,8 @@ Ojo: el seeder vuelve a conceder todos los permisos que lista a cada rol; si en 
 ### d) Reiniciar `queue`
 
 ```bash
-ssh -i "$DEPLOY_SSH_KEY_PATH" -o IdentitiesOnly=yes ubuntu@$DEPLOY_HOST '
-  cd ~/beango-infra &&
+ssh root@77.216.129.174 '
+  cd /opt/beango &&
   docker compose -f docker-compose.prod.yml restart queue
 '
 ```
@@ -191,7 +192,7 @@ ssh -i "$DEPLOY_SSH_KEY_PATH" -o IdentitiesOnly=yes ubuntu@$DEPLOY_HOST '
 
 - Las imágenes viven **cifradas** en `storage/app/kyc/{user_id}/*.enc`, dentro del volumen persistente `backend_storage` (montado en `/var/www/html/storage`; ya está en `docker-compose.prod.yml` para backend, queue y scheduler, así que no hay que añadir nada).
 - **Un volcado de la BD NO respalda las imágenes.** Si se hacen copias, hay que incluir el volumen `backend_storage` (o al menos `storage/app/kyc`).
-- Son **ilegibles si se pierde o se rota la `APP_KEY`**: guarda una copia segura de la `APP_KEY` del `.env` del EC2 y no la cambies sin un plan para los documentos ya guardados.
+- Son **ilegibles si se pierde o se rota la `APP_KEY`**: guarda una copia segura de la `APP_KEY` del `.env` del servidor y no la cambies sin un plan para los documentos ya guardados.
 - **No hay purga automática.** Cuánto tiempo hay que conservarlos está pendiente de consulta legal (ver el spec, «Pendiente de abogado»). `KycStorage::purgeFor($userId)` ya existe para borrar los ficheros y anular las rutas, pero **nada lo llama** todavía; cerrar una cuenta no borra la verificación.
 - También pendiente de abogado: si hay que actualizar `Privacy.vue`/`Terms.vue` y subir `LegalTerms::VERSION` (eso obligaría a todos a aceptar de nuevo). No se ha tocado.
 
@@ -218,8 +219,8 @@ Consecuencias: `migrate --force` ejecuta **las dos migraciones** (la del KYC y l
 **Antes de desplegar**, lista los reportes de cuota de publicación que siguen pendientes de verificar:
 
 ```bash
-ssh -i "$DEPLOY_SSH_KEY_PATH" -o IdentitiesOnly=yes ubuntu@$DEPLOY_HOST '
-  cd ~/beango-infra &&
+ssh root@77.216.129.174 '
+  cd /opt/beango &&
   docker compose -f docker-compose.prod.yml exec -T db sh -c '"'"'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" "$MARIADB_DATABASE" -e "
     SELECT pr.id, pr.user_id, u.email, pr.room_id, pr.amount, pr.reference, pr.created_at
     FROM payment_reports pr JOIN users u ON u.id = pr.user_id
@@ -236,18 +237,14 @@ Qué pasa con cada uno, según el código (`PaymentReportService::verify` y `Roo
 
 ## Si el SSH no responde
 
-Con el servidor actual (2 GB RAM + 2 GB swap) no se ha repetido. Con el antiguo (950 MB) `sshd` dejaba de dar banner por falta de memoria mientras 80/443 seguían sirviendo.
-
-1. Comprobar el banner: `timeout 5 bash -c 'exec 3<>/dev/tcp/54.235.19.185/22; head -c 40 <&3'` (debe imprimir `SSH-2.0-OpenSSH...`).
-2. Consola AWS (cuenta `willdev95`) → EC2 → Instances → `landings-combinado` → **Instance state → Reboot**. Ojo: es una máquina **compartida con EncontreTrabajo**; avisa antes de reiniciar. No uses Stop/Start (cambia la IP y habría que actualizar los registros A de `playbeango.com` y de `encontretrabajo.cl`).
-3. Alternativas: EC2 Instance Connect o Session Manager desde la consola.
-4. Tras el reinicio los contenedores arrancan solos; verifica con el paso 6.
+1. Comprobar el banner: `timeout 5 bash -c 'exec 3<>/dev/tcp/77.216.129.174/22; head -c 40 <&3'` (debe imprimir `SSH-2.0-OpenSSH...`).
+2. Panel de Contabo (my.contabo.com) → VPS `vmi3792057` → consola VNC o **Restart**. Ojo: es una máquina **compartida con el ERP de hoteles**; avisa antes de reiniciar.
+3. Tras el reinicio los contenedores arrancan solos (`restart: unless-stopped`); verifica con el paso 6.
 
 ## Problemas conocidos
 
-- **Disco lleno** (20 GB): truncar `storage/logs/laravel.log` (`truncate -s 0`), `sudo apt clean`, `docker image prune -af`, `docker builder prune -af`.
-- **Proxy con config vieja** tras editar el Caddyfile: `docker compose -f docker-compose.prod.yml up -d --force-recreate proxy`.
+- **Disco lleno** (96 GB, hoy ~10 % usado): truncar `storage/logs/laravel.log` (`truncate -s 0`), `apt clean`, `docker image prune -f`. No uses `docker image prune -af` ni `docker builder prune -af` sin mirar: borrarían también imágenes del ERP.
+- **Cambiar el proxy** (dominios, cabeceras…): se edita `/opt/tehospeda/docker/Caddyfile` (haz copia antes) y se recarga sin cortar el servicio: `docker exec erp-hoteles-caddy-1 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && docker exec -w /etc/caddy erp-hoteles-caddy-1 caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile`. Si el ERP se reinstala desde su repo, esos bloques de Beango se pierden.
 - **Permisos en `storage`**: `docker compose ... exec backend chown -R www-data:www-data storage bootstrap/cache`.
-- **CORS desde el front**: revisar `FRONTEND_URL` / URLs en el `.env` del EC2 y recompilar front/admin con el `VITE_API_URL` correcto.
-- **Backups del servidor**: hay scripts propios en `~/` (`copia1.sh`, `copia2.sh`, `corte.sh`) y `~/backups`; revisa que no mezclen proyectos antes de tocarlos.
+- **CORS desde el front**: revisar `FRONTEND_URL` / URLs en el `.env` del servidor y recompilar front/admin con el `VITE_API_URL` correcto.
 - **Backup**: falla porque la imagen del backend no incluye `mysqldump` (pendiente instalar `mariadb-client`).

@@ -45,7 +45,7 @@ alguna:
 
 | Dónde aparece | Qué hay que hacer |
 | --- | --- |
-| Backend (`env('X')` o `.env.example`) | 1) Añadir `X: ${X:-}` al bloque `backend_environment` de [`docker-compose.prod.yml`](../docker-compose.prod.yml) y hacer commit + push de este repo (el deploy hace `git pull` en el EC2). 2) Poner el valor en `~/beango-infra/.env` del EC2. **Si solo haces el paso 2, el contenedor no la recibe**: el compose de prod solo pasa las variables que tiene en esa lista. |
+| Backend (`env('X')` o `.env.example`) | 1) Añadir `X: ${X:-}` al bloque `backend_environment` de [`docker-compose.prod.yml`](../docker-compose.prod.yml) y hacer commit de este repo (`deploy.sh` sube ese archivo al servidor). 2) Poner el valor en `/opt/beango/.env` del servidor. **Si solo haces el paso 2, el contenedor no la recibe**: el compose de prod solo pasa las variables que tiene en esa lista. |
 | Front/admin (`import.meta.env.VITE_X`) | Se incrusta al compilar. Añadirla al `.env` local de la raíz, como `ARG`/`ENV` en `infra/front.Dockerfile` o `infra/admin.Dockerfile` y como `--build-arg` en `infra/build-and-push.sh`. |
 
 Las credenciales de Binance, Firebase y Pusher **no** van en el `.env`: se
@@ -97,35 +97,36 @@ docker login                       # si no hay sesión abierta
 
 Publica `willian95/beango-<app>:latest` y `:<sha-corto>`.
 
-## 6. Desplegar en el EC2
-
-Si en el paso 2 cambiaste `docker-compose.prod.yml`, haz antes commit y
-push de este repo.
+## 6. Desplegar en producción
 
 ```bash
-DEPLOY_HOST=44.203.210.231 DEPLOY_SSH_KEY_PATH=./beangofront.pem ./infra/deploy.sh
+./infra/deploy.sh                    # backend + front + admin + landing
+./infra/deploy.sh backend front      # o solo lo que cambió
 ```
 
-`deploy.sh` reinicia siempre el servicio `queue` al final, para que el
-worker tome el código nuevo aunque su imagen no haya cambiado.
+Despliega en Contabo (`root@77.216.129.174`, `/opt/beango`) la imagen
+`:<sha-corto>` del commit actual de cada submódulo, la misma que subió
+el paso 5. También sube `docker-compose.prod.yml`, así que no hace falta
+hacer push antes. Reinicia siempre `queue` al final, para que el worker
+tome el código nuevo aunque su imagen no haya cambiado.
 
 ## 7. Ejecutar las migraciones (si hay)
 
-`deploy.sh` no las aplica. Si el paso 2 mostró migraciones nuevas,
-migra y vuelve a reiniciar `queue` para que el worker arranque con el
-esquema nuevo:
+`deploy.sh` avisa si hay migraciones pendientes, pero solo las aplica con
+`DEPLOY_MIGRATE=1 ./infra/deploy.sh backend`. A mano: migra y vuelve a
+reiniciar `queue` para que el worker arranque con el esquema nuevo:
 
 ```bash
-ssh -i ./beangofront.pem ubuntu@44.203.210.231 \
-  'cd ~/beango-infra && docker compose -f docker-compose.prod.yml exec -T -u www-data backend php artisan migrate --force \
+ssh root@77.216.129.174 \
+  'cd /opt/beango && docker compose -f docker-compose.prod.yml exec -T -u www-data backend php artisan migrate --force \
    && docker compose -f docker-compose.prod.yml restart queue'
 ```
 
 Después, revisa que la app responde y mira los logs:
 
 ```bash
-ssh -i ./beangofront.pem ubuntu@44.203.210.231 \
-  'cd ~/beango-infra && docker compose -f docker-compose.prod.yml ps && docker compose -f docker-compose.prod.yml logs --tail=50 backend'
+ssh root@77.216.129.174 \
+  'cd /opt/beango && docker compose -f docker-compose.prod.yml ps && docker compose -f docker-compose.prod.yml logs --tail=50 backend'
 ```
 
 Comprueba también que las imágenes subidas se sirven (debe dar `200`). El
@@ -133,8 +134,8 @@ enlace `public/storage` viene en la imagen del backend
 (`infra/backend.Dockerfile`); si da `404`, falta ese enlace:
 
 ```bash
-f=$(ssh -i ./beangofront.pem ubuntu@44.203.210.231 \
-  'cd ~/beango-infra && docker compose -f docker-compose.prod.yml exec -T backend sh -c "cd storage/app/public && find . -type f | head -1"')
+f=$(ssh root@77.216.129.174 \
+  'cd /opt/beango && docker compose -f docker-compose.prod.yml exec -T backend sh -c "cd storage/app/public && find . -type f | head -1"')
 curl -s -o /dev/null -w '%{http_code}\n' "https://api.playbeango.com/storage/${f#./}"
 ```
 
