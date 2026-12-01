@@ -1,3 +1,8 @@
+> **Estado actual: no en uso.** Los workflows de este documento siguen
+> commiteados en los repos, pero por ahora el build y el deploy se hacen a
+> mano desde tu máquina — ver [BUILD-LOCAL.md](BUILD-LOCAL.md). Esta guía
+> queda documentada por si se retoma la automatización.
+
 # CI/CD: tests → build fuera del servidor → Docker Hub → deploy
 
 Cada repo (`beango-front`, `beango-admin`, `beango-backend`) tiene su propio

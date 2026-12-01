@@ -103,10 +103,14 @@ services:
     build:
       context: ./beango-front
       dockerfile: ../infra/front.Dockerfile
-      additional_contexts:
-        infra: ./infra
-      args:
-        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000/api/v1}
+      target: development
+    environment:
+      VITE_API_URL: ${VITE_API_URL:-http://localhost:8000/api/v1}
+    volumes:
+      - ./beango-front/src:/app/src:ro
+      - ./beango-front/public:/app/public:ro
+      - ./beango-front/index.html:/app/index.html:ro
+      - ./beango-front/vite.config.js:/app/vite.config.js:ro
     restart: unless-stopped
     ports:
       - "8080:80"
@@ -117,10 +121,13 @@ services:
     build:
       context: ./beango-admin
       dockerfile: ../infra/admin.Dockerfile
-      additional_contexts:
-        infra: ./infra
-      args:
-        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000/api/v1}
+      target: development
+    environment:
+      VITE_API_URL: ${VITE_API_URL:-http://localhost:8000/api/v1}
+    volumes:
+      - ./beango-admin/src:/app/src:ro
+      - ./beango-admin/index.html:/app/index.html:ro
+      - ./beango-admin/vite.config.js:/app/vite.config.js:ro
     restart: unless-stopped
     ports:
       - "8081:80"

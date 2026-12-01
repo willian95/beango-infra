@@ -14,12 +14,19 @@ Después, construye e inicia los servicios:
 
 ```bash
 docker compose up --build -d
-docker compose exec backend php artisan migrate --seed
-docker compose exec backend php artisan storage:link
+docker compose exec -u www-data backend php artisan migrate --seed
+docker compose exec -u www-data backend php artisan passport:keys
 ```
 
 Servicios disponibles: cliente en `http://localhost:8080`, panel en
 `http://localhost:8081` y API en `http://localhost:8000`.
+
+El cliente y el panel usan Vite en desarrollo. Los cambios en sus carpetas
+`src/` se aplican al guardar. Si cambias las dependencias, vuelve a ejecutar
+`docker compose up --build -d front admin`.
+Ejecuta Artisan como `www-data` para que los archivos de almacenamiento sean
+accesibles por el servidor web. Las claves de Passport se conservan en el
+volumen de almacenamiento; no las regeneres si ya existen.
 
 ## Operación diaria
 
@@ -33,9 +40,9 @@ docker compose logs -f backend
 docker compose logs -f queue
 
 # Ejecutar Artisan
-docker compose exec backend php artisan migrate
-docker compose exec backend php artisan test
-docker compose exec backend php artisan tinker
+docker compose exec -u www-data backend php artisan migrate
+docker compose exec -u www-data backend php artisan test
+docker compose exec -u www-data backend php artisan tinker
 
 # Reconstruir después de cambiar dependencias o Dockerfiles
 docker compose up --build -d
@@ -53,6 +60,6 @@ desarrollo.
 ```bash
 docker compose down -v
 docker compose up --build -d
-docker compose exec backend php artisan migrate --seed
-docker compose exec backend php artisan storage:link
+docker compose exec -u www-data backend php artisan migrate --seed
+docker compose exec -u www-data backend php artisan passport:keys
 ```

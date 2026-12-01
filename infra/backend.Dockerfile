@@ -12,6 +12,14 @@ RUN apt-get update \
     && a2enmod rewrite headers \
     && rm -rf /var/lib/apt/lists/*
 
+# La imagen no trae php.ini y rigen los valores por defecto de PHP
+# (upload_max_filesize=2M, post_max_size=8M). La verificación de identidad
+# sube tres fotos de hasta 5 MB cada una en una sola petición: con los valores
+# por defecto, una foto de más de 2 MB falla y un cuerpo de más de 8 MB acaba en
+# un 500. 6M da margen sobre el tope de 5 MB por imagen (el límite real, con su
+# mensaje, lo pone Laravel) y 20M cubre las tres fotos más los campos.
+RUN printf "upload_max_filesize=6M\npost_max_size=20M\n" > /usr/local/etc/php/conf.d/uploads.ini
+
 WORKDIR /var/www/html
 COPY --from=vendor /app/vendor ./vendor
 COPY . .
